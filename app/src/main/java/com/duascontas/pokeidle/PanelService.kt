@@ -23,6 +23,12 @@ class PanelService : Service() {
     private lateinit var prefs:android.content.SharedPreferences
     private var wake:PowerManager.WakeLock?=null
     private var closed=false
+    private val ecoListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_, key->
+        if(key=="economy" && !closed){
+            state=state.copy(economy=prefs.getBoolean("economy",true))
+            publish()
+        }
+    }
     private val connections=mutableMapOf<Int,ServiceConnection>()
     private val workers=mutableMapOf<Int,Messenger>()
     private val startup=StartupQueue()
@@ -63,7 +69,8 @@ class PanelService : Service() {
         state=PanelState(selected=prefs.getInt("selected",1).let{if(it in 1..4 || it==9)it else 1},
             minimized=prefs.getBoolean("minimized",false),
             opacity=prefs.getInt("opacity",100).let{if(it in listOf(100,50,25))it else 100},
-            geometry=clamp(Geometry(prefs.getInt("x",0),prefs.getInt("y",dp(40)),prefs.getInt("w",dm.widthPixels),prefs.getInt("h",h))))
+            geometry=clamp(Geometry(prefs.getInt("x",0),prefs.getInt("y",dp(40)),prefs.getInt("w",dm.widthPixels),prefs.getInt("h",h))),economy=prefs.getBoolean("economy",true))
+        prefs.registerOnSharedPreferenceChangeListener(ecoListener)
         bubbleX=prefs.getInt("bx",0);bubbleY=prefs.getInt("by",dp(80))
         foreground()
         if(!Settings.canDrawOverlays(this)){stopSelf();return}
@@ -147,7 +154,7 @@ class PanelService : Service() {
         if(BuildConfig.STAGED_STARTUP && sent[id]==state)return
         val g=state.geometry
         val b=Bundle().apply{
-            putBoolean("visible",state.visible(id));putInt("selected",state.selected)
+            putBoolean("economy",state.economy);putBoolean("visible",state.visible(id));putInt("selected",state.selected)
             putInt("opacity",state.opacity);putInt("x",g.x);putInt("y",g.y);putInt("w",g.w);putInt("h",g.h)
         }
         try{
@@ -224,7 +231,7 @@ class PanelService : Service() {
     }
     override fun onConfigurationChanged(newConfig:Configuration){super.onConfigurationChanged(newConfig);state=state.copy(geometry=clamp(state.geometry));publish()}
     override fun onDestroy(){
-        closed=true;handler.removeCallbacksAndMessages(null);removeBubble()
+        closed=true;prefs.unregisterOnSharedPreferenceChangeListener(ecoListener);handler.removeCallbacksAndMessages(null);removeBubble()
         for(c in connections.values.toList())try{unbindService(c)}catch(_:Exception){}
         connections.clear();workers.clear()
         try{wake?.let{if(it.isHeld)it.release()}}catch(_:Exception){}

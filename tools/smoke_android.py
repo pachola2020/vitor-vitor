@@ -1,33 +1,49 @@
 """Android 14 emulator + local fixture. Production APK is built separately.
 No real accounts, cookies or game automation. Fixture is compiled as .lab only."""
 import pathlib,re,subprocess,time,xml.etree.ElementTree as ET
-import http.server,threading,json,urllib.parse,socket,os,statistics
+import http.server,threading,json,urllib.parse,socket,os,statistics,base64,hashlib
 PKG='com.duascontas.pokeidle.lab'
 LABEL=os.environ.get('PERF_LABEL','default')
 OUT=pathlib.Path('smoke-results')/LABEL;OUT.mkdir(parents=True,exist_ok=True)
 PERF={}
 LOCK=threading.Lock();beats={};NAV={};violations=[];server=None
+metrics={};connections={}
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
         q=urllib.parse.urlparse(self.path);p=urllib.parse.parse_qs(q.query);slot=p.get('slot',[''])[0]
         if slot not in ('1','2','3','4','9'):
             self.send_response(204);self.end_headers();return
+        if q.path=='/ws':
+            key=self.headers.get('Sec-WebSocket-Key')
+            if not key:self.send_error(400);return
+            accept=base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+            self.protocol_version='HTTP/1.1'
+            self.send_response(101);self.send_header('Upgrade','websocket');self.send_header('Connection','Upgrade');self.send_header('Sec-WebSocket-Accept',accept);self.end_headers()
+            with LOCK:connections[slot]=connections.get(slot,0)+1
+            self.connection.settimeout(3)
+            try:
+                for i in range(600):
+                    data=str(i).encode();self.wfile.write(bytes([129,len(data)])+data);self.wfile.flush();time.sleep(1)
+            except (OSError,ConnectionError):pass
+            return
         if q.path=='/beat':
             with LOCK:
                 if self.headers.get('Cookie','').split(';')[0]!=f'account={slot}' or p.get('stored',[''])[0]!=slot:violations.append((slot,self.headers.get('Cookie'),p.get('stored')))
                 beats[slot]=beats.get(slot,0)+1
+                metrics[slot]={'ws':int(p.get('ws',['0'])[0]),'frames':int(p.get('frames',['0'])[0]),'visibility':p.get('visible',[''])[0]}
             self.send_response(204);self.end_headers();return
         with LOCK:NAV[slot]=NAV.get(slot,0)+1
         # Same artificial cold document delay in both lab variants, no game data.
         time.sleep(1.25)
         html=f"""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{{background:#14263b;color:#fff;font:18px sans-serif;padding:18px}}input{{font-size:18px;width:90%}}</style><h2>Conta {slot}</h2><p>Laboratório: sessão e armazenamento independentes.</p><input id=txt placeholder='Teste de teclado'><p id=clock></p><canvas id=scene style="width:100%;height:140px"></canvas><script>
         const id='{slot}'; if(!localStorage.slot)localStorage.slot=id; document.cookie='account='+id+';path=/';
-        async function beat(){{document.getElementById('clock').textContent=new Date().toLocaleTimeString();try{{await fetch('/beat?slot='+id+'&stored='+encodeURIComponent(localStorage.slot),{{cache:'no-store'}})}}catch(e){{}}}}
+        let wsCount=0,frames=0;const ws=new WebSocket('ws://'+location.host+'/ws?slot='+id);ws.onmessage=()=>wsCount++;
+        async function beat(){{document.getElementById('clock').textContent=new Date().toLocaleTimeString();try{{await fetch('/beat?slot='+id+'&stored='+encodeURIComponent(localStorage.slot)+'&ws='+wsCount+'&frames='+frames+'&visible='+document.visibilityState,{{cache:'no-store'}})}}catch(e){{}}}}
         beat();setInterval(beat,1000);
         // Neutral graphics workload, not a game client: one canvas at the viewport resolution.
         const cv=document.getElementById('scene'),ctx=cv.getContext('2d');let last=0;
-        function paint(t){{if(t-last>33){{last=t;let r=cv.getBoundingClientRect(),w=Math.max(1,Math.round(r.width*devicePixelRatio)),h=Math.max(1,Math.round(r.height*devicePixelRatio));if(cv.width!==w||cv.height!==h){{cv.width=w;cv.height=h}}ctx.fillStyle='#203b55';ctx.fillRect(0,0,w,h);for(let i=0;i<30;i++){{ctx.fillStyle=i%2?'#60a5fa':'#fbbf24';ctx.fillRect((i*53+t*.06)%w,(i*17)%h,12,12)}}}}requestAnimationFrame(paint)}}requestAnimationFrame(paint);
+        function paint(t){{if(t-last>33){{frames++;last=t;let r=cv.getBoundingClientRect(),w=Math.max(1,Math.round(r.width*devicePixelRatio)),h=Math.max(1,Math.round(r.height*devicePixelRatio));if(cv.width!==w||cv.height!==h){{cv.width=w;cv.height=h}}ctx.fillStyle='#203b55';ctx.fillRect(0,0,w,h);for(let i=0;i<30;i++){{ctx.fillStyle=i%2?'#60a5fa':'#fbbf24';ctx.fillRect((i*53+t*.06)%w,(i*17)%h,12,12)}}}}requestAnimationFrame(paint)}}requestAnimationFrame(paint);
         </script>""".encode()
         self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(html)));self.end_headers();self.wfile.write(html)
 class Server(http.server.ThreadingHTTPServer):
@@ -181,10 +197,56 @@ def run():
     b=snapshot();time.sleep(12);assert all_advanced(b),(b,snapshot())
     assert not violations,violations
     print('PASS minimized four heartbeats and isolation',b,snapshot(),flush=True)
-    # Startup benchmark deliberately avoids expensive full-system dumps.
+    # Compare the same four live sessions with economy enabled / disabled / enabled.
+    # No real-game access; all measurements on the isolated local fixture.
+    def change_eco(enabled):
+        shell('am','start','-n',PKG+'/com.duascontas.pokeidle.MainActivity')
+        wait_for(lambda:root_button('Economia gráfica em segundo plano'),'economy switch',15)
+        shell('input','keyevent','3')
+        expect(['Painel'])
+        time.sleep(4)
+        raw=shell('logcat','-d','-s','PanelEco:I','*:S')
+        last={}
+        for account,value in re.findall(r'id=(\d+) paused=(true|false)',raw):last[account]=value
+        assert all(last.get(str(i))==str(enabled).lower() for i in range(1,5)),last
+    def metric_snapshot():
+        with LOCK:return {k:dict(v) for k,v in metrics.items()}
+    def sample_eco(label):
+        time.sleep(4)
+        b=snapshot();m=metric_snapshot();nav=dict(NAV);ws=dict(connections)
+        start=time.monotonic();cpu=[]
+        for i in range(6):
+            time.sleep(5)
+            raw=shell('dumpsys','cpuinfo');(OUT/f'eco-{label}-{i}.txt').write_text(raw)
+            vals=[]
+            for line in raw.splitlines():
+                q=re.match(r'\s*([0-9.]+)%\s+\d+/([^: ]+(?::[^: ]+)?):',line)
+                if q and (q[2]==PKG or q[2].startswith(PKG+':') or 'webview:sandboxed_process' in q[2].lower()):vals.append(float(q[1]))
+            cpu.append(sum(vals))
+        end=metric_snapshot();elapsed=time.monotonic()-start
+        out={'seconds':elapsed,'cpu_samples':cpu,'cpu_median':statistics.median(cpu),'heartbeats':{str(i):snapshot().get(str(i),0)-b.get(str(i),0) for i in range(1,5)},'ws_messages':{str(i):end[str(i)]['ws']-m[str(i)]['ws'] for i in range(1,5)},'frames':{str(i):end[str(i)]['frames']-m[str(i)]['frames'] for i in range(1,5)},'visibility':{str(i):end[str(i)]['visibility'] for i in range(1,5)}}
+        # At least one application message every ~3 seconds, not merely a live process.
+        assert min(out['heartbeats'].values())>=elapsed/3,out
+        assert min(out['ws_messages'].values())>=elapsed/3,out
+        assert dict(NAV)==nav and dict(connections)==ws and pids()==original,(nav,NAV,ws,connections)
+        assert all(x>0 for x in cpu),cpu
+        print('ECO',label,json.dumps(out),flush=True)
+        return out
+    tests={'on1':sample_eco('on1')}
+    change_eco(False)
+    tests['off']=sample_eco('off')
+    change_eco(True)
+    tests['on2']=sample_eco('on2')
+    (OUT/'economy.json').write_text(json.dumps(tests,indent=2))
+    w=expect(['Painel'])
+    print('PASS same four sessions, WS traffic and timers with both modes',flush=True)
     l,t,r,bb=at(w,'Painel');tap((l+r)/2,(t+bb)/2)
     w=expect(['Conta 4']);assert pids()==original
     screenshot('05-restaurado');print('PASS minimized and four alive',snapshot(),flush=True)
+    before=metric_snapshot()['4']['frames']
+    wait_for(lambda:metric_snapshot()['4']['frames']>before+10,'foreground rendering resumes',15)
+    assert pids()==original
+    print('PASS rendering resumes without session replacement',flush=True)
     toolbar(w,'Conta 4',.5)
     wait_for(lambda:not any(k.startswith('Conta') or k=='Painel' for k in windows()),'close panel',20)
     (OUT/'result.txt').write_text('PASS: four separate PIDs and cookie/localStorage stores, tab switching, opacity, retry, one bubble, home screen (respecting Android protected screens), four heartbeats continue when minimized, same tab restored, close. Production game login not tested.\n')

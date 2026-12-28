@@ -15,7 +15,8 @@ data class PanelState(
     val selected: Int = 1,
     val minimized: Boolean = false,
     val opacity: Int = 100,
-    val geometry: Geometry
+    val geometry: Geometry,
+    val economy:Boolean = true
 ) {
     fun select(id: Int): PanelState = if (id in 1..4 || id == 9) copy(selected=id, minimized=false) else this
     fun collapse() = copy(minimized=true)

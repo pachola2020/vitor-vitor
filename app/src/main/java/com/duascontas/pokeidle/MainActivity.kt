@@ -33,6 +33,14 @@ class MainActivity : Activity() {
         col.addView(button("Recarregar todas as contas"){command(Wire.REFRESH)})
         col.addView(button("Fechar todas as contas"){stopService(Intent(this,PanelService::class.java))})
         col.addView(text("Permissões e bateria",18f))
+        val prefs=getSharedPreferences("painel_abas",MODE_PRIVATE)
+        col.addView(Switch(this).apply{
+            text="Economia gráfica em segundo plano"
+            setTextColor(Color.WHITE)
+            isChecked=prefs.getBoolean("economy",true)
+            setOnCheckedChangeListener{_,checked->prefs.edit().putBoolean("economy",checked).apply()}
+        })
+        col.addView(text("Reduz animações das abas ocultas sem fechar nem recarregar. Se o jogo deixar de progredir em segundo plano, desative esta opção.",13f))
         col.addView(button("1. Exibir sobre outros apps"){startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName")))})
         col.addView(button("2. Notificações"){
             if(Build.VERSION.SDK_INT>=33)requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),1)

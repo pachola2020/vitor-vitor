@@ -40,6 +40,8 @@ open class OverlayService : Service() {
     private var keyBtn:TextView?=null
     private var alphaBtn:TextView?=null
     private var isVisible=false
+    private var economy=true
+    private var ecoPaused=false
     private var typing=false
     private var opacity=100
     private var closed=false
@@ -192,6 +194,7 @@ open class OverlayService : Service() {
         web=null
         old?.let{try{page?.removeView(it);it.destroy()}catch(_:Exception){}}
         page?.addView(makeWebView(target))
+        ecoPaused=false;applyEconomy()
         if(typing&&isVisible)web?.requestFocus()
     }
 
@@ -259,6 +262,8 @@ open class OverlayService : Service() {
         val next=b.getBoolean("visible");opacity=b.getInt("opacity",100)
         if(!next && typing)setTyping(false)
         isVisible=next
+        economy=b.getBoolean("economy",true)
+        applyEconomy()
         val compact=BuildConfig.COMPACT_BACKGROUND && !next
         p.width=if(compact)dp(56) else b.getInt("w",p.width)
         p.height=if(compact)dp(56) else b.getInt("h",p.height)
@@ -279,6 +284,16 @@ open class OverlayService : Service() {
         alphaBtn?.text=when(opacity){50->"50";25->"25";else->"◐"}
         // Only native chrome is hidden. Keep the WebView attached and nonzero; never pause timers or reload on tab changes.
         try{wm.updateViewLayout(f,p)}catch(_:Exception){}
+    }
+    // Android's documented WebView lifecycle hint: animations can pause; JS timers
+    // and network aren't explicitly paused. Never use pauseTimers or destroy a session.
+    private fun applyEconomy(){
+        val w=web?:return
+        val next=economy && !isVisible
+        if(next==ecoPaused)return
+        if(next)w.onPause() else w.onResume()
+        ecoPaused=next
+        android.util.Log.i("PanelEco","id=$accountId paused=$next")
     }
     private fun setTyping(on:Boolean){
         val p=params?:return;val f=frame?:return
