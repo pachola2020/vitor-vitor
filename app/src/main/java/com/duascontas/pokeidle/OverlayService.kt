@@ -27,7 +27,7 @@ import kotlin.math.abs
 open class OverlayService : Service() {
     protected open val accountId:Int=1
     protected open val dataSuffix:String get()="conta$accountId"
-    protected open val startUrl:String get()="https://pokeidle.io/app"
+    protected open val startUrl:String get()=if(BuildConfig.LOCAL_FIXTURE) "http://10.0.2.2:8765/?slot=$accountId" else "https://pokeidle.io/app"
     private val handler=Handler(Looper.getMainLooper())
     private lateinit var wm:WindowManager
     private var panel:Messenger?=null
@@ -99,7 +99,7 @@ open class OverlayService : Service() {
         w.webViewClient=object:WebViewClient(){
             override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){
                 if(view!==web)return
-                if(url?.startsWith("https://")==true)lastUrl=url
+                if(url!=null && (url.startsWith("https://") || BuildConfig.LOCAL_FIXTURE && url.startsWith("http://10.0.2.2:8765/")))lastUrl=url
                 mainError=false
             }
             override fun onPageFinished(view:WebView,url:String?){
@@ -316,5 +316,5 @@ class Conta4Service:OverlayService(){override val accountId=4}
 class HuntService:OverlayService(){
     override val accountId=9
     override val dataSuffix="hunt"
-    override val startUrl="https://pokeidleguide.io/#hunt"
+    override val startUrl get()=if(BuildConfig.LOCAL_FIXTURE) "http://10.0.2.2:8765/?slot=9" else "https://pokeidleguide.io/#hunt"
 }

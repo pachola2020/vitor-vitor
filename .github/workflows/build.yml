@@ -38,6 +38,8 @@ jobs:
         with:
           name: PokeIdle-Contas-2.1-APK
           path: entrega/
+      - name: Compilar variante isolada para laboratório
+        run: gradle -Pfixture=true assembleDebug --no-daemon --stacktrace
       - name: Habilitar KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -51,7 +53,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096 -no-snapshot
           script: python3 tools/smoke_android.py
       - name: Guardar evidências do emulador
         if: always()

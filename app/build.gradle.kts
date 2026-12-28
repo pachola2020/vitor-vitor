@@ -3,12 +3,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val fixture = providers.gradleProperty("fixture").orNull == "true"
+
 android {
+    buildFeatures { buildConfig = true }
     namespace = "com.duascontas.pokeidle"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.duascontas.pokeidle"
+        applicationId = if (fixture) "com.duascontas.pokeidle.lab" else "com.duascontas.pokeidle"
+        buildConfigField("boolean", "LOCAL_FIXTURE", fixture.toString())
+        manifestPlaceholders["allowCleartext"] = fixture.toString()
         minSdk = 28
         targetSdk = 34
         versionCode = 3

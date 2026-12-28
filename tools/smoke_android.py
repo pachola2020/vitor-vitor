@@ -1,12 +1,46 @@
-"""Smoke on a clean Android 14 emulator. No real accounts or credentials."""
+"""Android 14 emulator + local fixture. Production APK is built separately.
+No real accounts, cookies or game automation. Fixture is compiled as .lab only."""
 import pathlib,re,subprocess,time,xml.etree.ElementTree as ET
-PKG='com.duascontas.pokeidle'
+import http.server,threading,json,urllib.parse,socket
+PKG='com.duascontas.pokeidle.lab'
 OUT=pathlib.Path('smoke-results');OUT.mkdir(exist_ok=True)
-def adb(*args):return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
+LOCK=threading.Lock();beats={};NAV={};violations=[];server=None
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_GET(self):
+        q=urllib.parse.urlparse(self.path);p=urllib.parse.parse_qs(q.query);slot=p.get('slot',[''])[0]
+        if slot not in ('1','2','3','4','9'):
+            self.send_response(204);self.end_headers();return
+        if q.path=='/beat':
+            with LOCK:
+                if self.headers.get('Cookie','').split(';')[0]!=f'account={slot}' or p.get('stored',[''])[0]!=slot:violations.append((slot,self.headers.get('Cookie'),p.get('stored')))
+                beats[slot]=beats.get(slot,0)+1
+            self.send_response(204);self.end_headers();return
+        with LOCK:NAV[slot]=NAV.get(slot,0)+1
+        html=f"""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{{background:#14263b;color:#fff;font:18px sans-serif;padding:18px}}input{{font-size:18px;width:90%}}</style><h2>Conta {slot}</h2><p>Laboratório: sessão e armazenamento independentes.</p><input id=txt placeholder='Teste de teclado'><p id=clock></p><script>
+        const id='{slot}'; if(!localStorage.slot)localStorage.slot=id; document.cookie='account='+id+';path=/';
+        async function beat(){{document.getElementById('clock').textContent=new Date().toLocaleTimeString();try{{await fetch('/beat?slot='+id+'&stored='+encodeURIComponent(localStorage.slot),{{cache:'no-store'}})}}catch(e){{}}}}
+        beat();setInterval(beat,1000);
+        </script>""".encode()
+        self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(html)));self.end_headers();self.wfile.write(html)
+class Server(http.server.ThreadingHTTPServer):
+    allow_reuse_address=True
+def start_server():
+    global server
+    server=Server(('0.0.0.0',8765),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
+def stop_server():
+    global server
+    if server:server.shutdown();server.server_close();server=None
+def snapshot():
+    with LOCK:return dict(beats)
+def all_advanced(before):return all(snapshot().get(str(i),0)>before.get(str(i),0) for i in range(1,5))
+def adb(*args):
+    p=subprocess.run(['adb',*args],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    if p.returncode:raise RuntimeError('adb '+str(args)+': '+p.stdout)
+    return p.stdout
 def shell(*args):return adb('shell',*map(str,args))
 def wait_for(fn,label,timeout=70):
-    end=time.monotonic()+timeout
-    last=None
+    end=time.monotonic()+timeout;last=None
     while time.monotonic()<end:
         try:
             last=fn()
@@ -17,44 +51,32 @@ def wait_for(fn,label,timeout=70):
 def screenshot(name):
     (OUT/(name+'.png')).write_bytes(subprocess.check_output(['adb','exec-out','screencap','-p']))
 def windows():
-    dump=shell('dumpsys','window','windows')
-    (OUT/'windows.txt').write_text(dump)
-    out={}
-    # Each Window block is independent; title assigned by the app.
+    dump=shell('dumpsys','window','windows');(OUT/'windows.txt').write_text(dump);out={}
     for part in re.split(r'(?m)^\s*Window #\d+ Window\{',dump)[1:]:
-        first=part.splitlines()[0]
-        m=re.search(r'PokeIdle (Conta [12349]|Painel)\}',first)
+        first=part.splitlines()[0];m=re.search(r'PokeIdle (Conta [12349]|Painel)\}',first)
         if not m:continue
-        key=m.group(1)
-        attrs=re.search(r'mAttrs=\{([^\n]*(?:\n(?!\s*m[A-Z])[^\n]*)*)',part)
-        a=attrs.group(0) if attrs else part
-        al=re.search(r'alpha=([0-9.]+)',a)
-        alpha=float(al.group(1)) if al else 1.0
-        frame=re.search(r'\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',part,re.I)
-        if not frame:frame=re.search(r'mFrame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',part)
+        key=m.group(1);attrs=re.search(r'mAttrs=\{([^\n]*(?:\n(?!\s*m[A-Z])[^\n]*)*)',part);a=attrs.group(0) if attrs else part
+        al=re.search(r'alpha=([0-9.]+)',a);alpha=float(al.group(1)) if al else 1.0
+        frame=re.search(r'\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',part,re.I) or re.search(r'mFrame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',part)
         out[key]=(alpha,tuple(map(int,frame.groups())) if frame else None)
     return out
 def visible(w):return {k for k,v in w.items() if v[0]>.01}
 def expect(names):
     def check():
-        w=windows()
-        return w if visible(w)==set(names) else None
+        w=windows();return w if visible(w)==set(names) else None
     return wait_for(check,'visible '+str(names),30)
 def pids():
-    d=shell('ps','-A')
-    out={}
+    d=shell('ps','-A');out={}
     for l in d.splitlines():
         for i in range(1,5):
             if l.rstrip().endswith(PKG+f':conta{i}'):out[i]=int(l.split()[1])
     return out
 def tap(x,y):shell('input','tap',round(x),round(y))
 def root_button(text):
-    shell('uiautomator','dump','/sdcard/window.xml')
-    x=shell('cat','/sdcard/window.xml')
+    shell('uiautomator','dump','/sdcard/window.xml');x=shell('cat','/sdcard/window.xml')
     for n in ET.fromstring(x).iter('node'):
         if n.attrib.get('text')==text:
-            p=list(map(int,re.findall(r'\d+',n.attrib['bounds'])))
-            tap((p[0]+p[2])/2,(p[1]+p[3])/2);return True
+            p=list(map(int,re.findall(r'\d+',n.attrib['bounds'])));tap((p[0]+p[2])/2,(p[1]+p[3])/2);return True
     return False
 def at(w,key):
     f=w[key][1]
@@ -64,33 +86,49 @@ def tab(w,key,i):
     l,t,r,b=at(w,key);tap(l+(r-l)*(i-.5)/4,t+20*DENSITY)
 def toolbar(w,key,from_right):
     l,t,r,b=at(w,key);tap(r-(from_right*34+3)*DENSITY,t+61*DENSITY)
-shell('wm','size','1080x2400');shell('wm','density','360');DENSITY=360/160
-adb('install','-r','app/build/outputs/apk/debug/app-debug.apk')
-shell('appops','set',PKG,'SYSTEM_ALERT_WINDOW','allow')
-shell('pm','grant',PKG,'android.permission.POST_NOTIFICATIONS')
-shell('am','start','-n',PKG+'/.MainActivity')
-wait_for(lambda:root_button('Abrir as quatro contas'),'launch panel')
-original=wait_for(lambda:(pids() if len(pids())==4 else None),'4 account processes')
-w=expect(['Conta 1']);screenshot('01-conta1')
-for i in (2,3,4,1):
-    key=next(iter(visible(w)));tab(w,key,i);w=expect([f'Conta {i}'])
-    assert pids()==original,'process restarted on switching'
-screenshot('02-quatro-abas')
-# Transparency 100 -> 50 -> 25 -> 100.
-for alpha in (.5,.25,1.0):
-    toolbar(w,'Conta 1',3.5)
-    def op():
-        n=windows();return n if abs(n.get('Conta 1',(0,None))[0]-alpha)<.02 and visible(n)=={'Conta 1'} else None
-    w=wait_for(op,'opacity '+str(alpha),10)
-# Minimize from Account 1, check the unique bubble and untouched processes.
-toolbar(w,'Conta 1',1.5);w=expect(['Painel']);assert pids()==original
-screenshot('03-bolinha')
-shell('am','start','-a','android.settings.SETTINGS')
-time.sleep(3);w=expect(['Painel']);screenshot('04-outro-app')
-l,t,r,b=at(w,'Painel');tap((l+r)/2,(t+b)/2)
-w=expect(['Conta 1']);assert pids()==original
-screenshot('05-restaurado')
-toolbar(w,'Conta 1',.5)
-wait_for(lambda:not any(k.startswith('Conta') or k=='Painel' for k in windows()),'close panel',20)
-(OUT/'result.txt').write_text('PASS: four separate PIDs, tab switch, opacity, single bubble, other app, restore, close. No real game login tested.\n')
-print((OUT/'result.txt').read_text())
+def run():
+    shell('wm','size','720x1600');shell('wm','density','280')
+    adb('install','-r','app/build/outputs/apk/debug/app-debug.apk')
+    shell('appops','set',PKG,'SYSTEM_ALERT_WINDOW','allow')
+    shell('pm','grant',PKG,'android.permission.POST_NOTIFICATIONS')
+    shell('am','start','-n',PKG+'/com.duascontas.pokeidle.MainActivity')
+    wait_for(lambda:root_button('Abrir as quatro contas'),'launch panel')
+    original=wait_for(lambda:(pids() if len(pids())==4 else None),'4 account processes')
+    w=expect(['Conta 1']);wait_for(lambda:all_advanced({}),'4 WebViews sending isolated heartbeats',60);screenshot('01-conta1')
+    print('PASS 4 isolated WebViews heartbeats',snapshot(),flush=True)
+    for i in (2,3,4,1,4):
+        key=next(iter(visible(w)));tab(w,key,i);w=expect([f'Conta {i}'])
+        assert pids()==original,'process restarted on switching'
+    screenshot('02-quatro-abas');print('PASS switch tabs',flush=True)
+    for alpha in (.5,.25,1.0):
+        toolbar(w,'Conta 4',3.5)
+        def op():
+            n=windows();return n if abs(n.get('Conta 4',(0,None))[0]-alpha)<.02 and visible(n)=={'Conta 4'} else None
+        w=wait_for(op,'opacity '+str(alpha),10)
+    print('PASS opacity',flush=True)
+    # Reconnection after a main frame fails: simulate local server unreachable, not game.
+    before_nav=dict(NAV);stop_server();toolbar(w,'Conta 4',2.5);time.sleep(6)
+    start_server();wait_for(lambda:NAV.get('4',0)>before_nav.get('4',0),'retry when server returns',25)
+    print('PASS main-frame retry',flush=True)
+    before=snapshot()
+    toolbar(w,'Conta 4',1.5);w=expect(['Painel']);assert pids()==original
+    screenshot('03-bolinha')
+    shell('am','start','-a','android.settings.SETTINGS');time.sleep(3);w=expect(['Painel']);screenshot('04-outro-app')
+    # Prove all four continue executing their own page while the single bubble is visible.
+    b=snapshot();time.sleep(12);assert all_advanced(b),(b,snapshot())
+    assert not violations,violations
+    l,t,r,bb=at(w,'Painel');tap((l+r)/2,(t+bb)/2)
+    w=expect(['Conta 4']);assert pids()==original
+    screenshot('05-restaurado');print('PASS minimized and four alive',snapshot(),flush=True)
+    toolbar(w,'Conta 4',.5)
+    wait_for(lambda:not any(k.startswith('Conta') or k=='Painel' for k in windows()),'close panel',20)
+    (OUT/'result.txt').write_text('PASS: four separate PIDs and cookie/localStorage stores, tab switching, opacity, retry, one bubble, other app, four heartbeats continue when minimized, same tab restored, close. Production game login not tested.\n')
+    print((OUT/'result.txt').read_text(),flush=True)
+DENSITY=280/160
+start_server()
+try:run()
+finally:
+    (OUT/'heartbeats.json').write_text(json.dumps({'beats':snapshot(),'navigation':NAV,'violations':violations},indent=2))
+    try:(OUT/'logcat.txt').write_text(shell('logcat','-d','-t','1000'))
+    except Exception:pass
+    stop_server()
