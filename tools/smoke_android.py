@@ -58,9 +58,10 @@ def windows():
         key=m.group(1);attrs=re.search(r'mAttrs=\{([^\n]*(?:\n(?!\s*m[A-Z])[^\n]*)*)',part);a=attrs.group(0) if attrs else part
         al=re.search(r'alpha=([0-9.]+)',a);alpha=float(al.group(1)) if al else 1.0
         frame=re.search(r'\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',part,re.I) or re.search(r'mFrame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]',part)
-        out[key]=(alpha,tuple(map(int,frame.groups())) if frame else None)
+        shown=re.search(r'isOnScreen=(true|false)',part);on_screen=not shown or shown.group(1)=='true'
+        out[key]=(alpha,tuple(map(int,frame.groups())) if frame else None,on_screen)
     return out
-def visible(w):return {k for k,v in w.items() if v[0]>.01}
+def visible(w):return {k for k,v in w.items() if v[0]>.01 and v[2]}
 def expect(names):
     def check():
         w=windows();return w if visible(w)==set(names) else None
@@ -113,16 +114,21 @@ def run():
     before=snapshot()
     toolbar(w,'Conta 4',1.5);w=expect(['Painel']);assert pids()==original
     screenshot('03-bolinha')
-    shell('am','start','-a','android.settings.SETTINGS');time.sleep(3);w=expect(['Painel']);screenshot('04-outro-app')
+    # Android Settings can explicitly hide overlays for safety. Do not evade the OS.
+    shell('am','start','-a','android.settings.SETTINGS');time.sleep(2)
+    screenshot('04-configuracao-protegida')
+    shell('input','keyevent','3')
+    w=expect(['Painel']);screenshot('04-tela-inicial')
     # Prove all four continue executing their own page while the single bubble is visible.
     b=snapshot();time.sleep(12);assert all_advanced(b),(b,snapshot())
     assert not violations,violations
+    print('PASS minimized four heartbeats and isolation',b,snapshot(),flush=True)
     l,t,r,bb=at(w,'Painel');tap((l+r)/2,(t+bb)/2)
     w=expect(['Conta 4']);assert pids()==original
     screenshot('05-restaurado');print('PASS minimized and four alive',snapshot(),flush=True)
     toolbar(w,'Conta 4',.5)
     wait_for(lambda:not any(k.startswith('Conta') or k=='Painel' for k in windows()),'close panel',20)
-    (OUT/'result.txt').write_text('PASS: four separate PIDs and cookie/localStorage stores, tab switching, opacity, retry, one bubble, other app, four heartbeats continue when minimized, same tab restored, close. Production game login not tested.\n')
+    (OUT/'result.txt').write_text('PASS: four separate PIDs and cookie/localStorage stores, tab switching, opacity, retry, one bubble, home screen (respecting Android protected screens), four heartbeats continue when minimized, same tab restored, close. Production game login not tested.\n')
     print((OUT/'result.txt').read_text(),flush=True)
 DENSITY=280/160
 start_server()
