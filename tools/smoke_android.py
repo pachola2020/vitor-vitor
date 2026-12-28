@@ -19,6 +19,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 beats[slot]=beats.get(slot,0)+1
             self.send_response(204);self.end_headers();return
         with LOCK:NAV[slot]=NAV.get(slot,0)+1
+        # Same artificial cold document delay in both lab variants, no game data.
+        time.sleep(1.25)
         html=f"""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{{background:#14263b;color:#fff;font:18px sans-serif;padding:18px}}input{{font-size:18px;width:90%}}</style><h2>Conta {slot}</h2><p>Laboratório: sessão e armazenamento independentes.</p><input id=txt placeholder='Teste de teclado'><p id=clock></p><canvas id=scene style="width:100%;height:140px"></canvas><script>
         const id='{slot}'; if(!localStorage.slot)localStorage.slot=id; document.cookie='account='+id+';path=/';
         async function beat(){{document.getElementById('clock').textContent=new Date().toLocaleTimeString();try{{await fetch('/beat?slot='+id+'&stored='+encodeURIComponent(localStorage.slot),{{cache:'no-store'}})}}catch(e){{}}}}
@@ -125,6 +127,7 @@ def measure(label):
     print('BENCH',LABEL,label,json.dumps(PERF[label]),flush=True)
     (OUT/'performance.json').write_text(json.dumps(PERF,indent=2))
 def run():
+    shell('logcat','-c')
     shell('wm','size','720x1600');shell('wm','density','280')
     adb('install','-r',os.environ.get('APK_PATH','app/build/outputs/apk/debug/app-debug.apk'))
     shell('appops','set',PKG,'SYSTEM_ALERT_WINDOW','allow')
@@ -134,7 +137,24 @@ def run():
     original=wait_for(lambda:(pids() if len(pids())==4 else None),'4 account processes')
     w=expect(['Conta 1']);wait_for(lambda:all_advanced({}),'4 WebViews sending isolated heartbeats',60);screenshot('01-conta1')
     print('PASS 4 isolated WebViews heartbeats',snapshot(),flush=True)
-    time.sleep(8);measure('expanded')
+    def startup_logs():
+        raw=shell('logcat','-d','-s','PanelStartup:I','*:S')
+        return raw if len(set(re.findall(r'page id=(\d+) t=',raw)))>=4 else None
+    logs=wait_for(startup_logs,'four page-finished callbacks',25)
+    (OUT/'startup.log').write_text(logs)
+    events=[]
+    for line in logs.splitlines():
+        m=re.search(r'(begin|bind|create|window|page|release) id=(\d+)(?: reason=(\w+))? t=(\d+)',line)
+        if m:events.append(dict(kind=m[1],id=int(m[2]),reason=m[3],t=int(m[4])))
+    binds={e['id']:e['t'] for e in events if e['kind']=='bind'}
+    pages={e['id']:e['t'] for e in events if e['kind']=='page'}
+    assert len(binds)==len(pages)==4,(binds,pages,logs)
+    origin=min(binds.values())
+    peak=max(sum(binds[i]<=t<pages[i] for i in binds) for t in binds.values())
+    startup=dict(first_page_ms=pages[1]-origin,all_pages_ms=max(pages.values())-origin,peak_concurrent_loads=peak,events=events)
+    if LABEL=='staged':assert peak==1,startup
+    (OUT/'startup.json').write_text(json.dumps(startup,indent=2))
+    print('STARTUP',LABEL,json.dumps(startup),flush=True)
     for i in (2,3,4,1,4):
         key=next(iter(visible(w)));tab(w,key,i);w=expect([f'Conta {i}'])
         assert pids()==original,'process restarted on switching'
@@ -161,7 +181,7 @@ def run():
     b=snapshot();time.sleep(12);assert all_advanced(b),(b,snapshot())
     assert not violations,violations
     print('PASS minimized four heartbeats and isolation',b,snapshot(),flush=True)
-    measure('minimized')
+    # Startup benchmark deliberately avoids expensive full-system dumps.
     l,t,r,bb=at(w,'Painel');tap((l+r)/2,(t+bb)/2)
     w=expect(['Conta 4']);assert pids()==original
     screenshot('05-restaurado');print('PASS minimized and four alive',snapshot(),flush=True)

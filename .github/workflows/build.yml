@@ -1,7 +1,7 @@
-name: Benchmark PokeIdle Contas
+name: Benchmark de abertura PokeIdle Contas
 on:
   push:
-    branches: [dot/contas-abas-leve]
+    branches: [dot/contas-abas-startup]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,20 +28,20 @@ jobs:
         run: |
           gradle -Pcompact=true testDebugUnitTest assembleDebug --no-daemon --stacktrace
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/PokeIdle-Contas-2.2-Leve.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/PokeIdle-Contas-2.3-Inicio.apk
           tool=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$tool" verify --verbose --print-certs entrega/PokeIdle-Contas-2.2-Leve.apk
-          sha256sum entrega/PokeIdle-Contas-2.2-Leve.apk | tee entrega/sha256.txt
+          "$tool" verify --verbose --print-certs entrega/PokeIdle-Contas-2.3-Inicio.apk
+          sha256sum entrega/PokeIdle-Contas-2.3-Inicio.apk | tee entrega/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PokeIdle-Contas-2.2-Leve
+          name: PokeIdle-Contas-2.3-Inicio
           path: entrega/
       - name: Compilar duas variantes de laboratório (mesmo código e condições)
         run: |
-          gradle -Pfixture=true -Pcompact=false assembleDebug --no-daemon --stacktrace
+          gradle -Pfixture=true -Pcompact=true -Pstaged=false assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/lab-baseline.apk
-          gradle -Pfixture=true -Pcompact=true assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/lab-compact.apk
+          gradle -Pfixture=true -Pcompact=true -Pstaged=true assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/lab-staged.apk
       - name: Habilitar KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -58,8 +58,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096 -no-snapshot
           script: |
             PERF_LABEL=baseline APK_PATH=/tmp/lab-baseline.apk python3 tools/smoke_android.py
-            PERF_LABEL=compact APK_PATH=/tmp/lab-compact.apk python3 tools/smoke_android.py
-            python3 tools/compare_perf.py
+            PERF_LABEL=staged APK_PATH=/tmp/lab-staged.apk python3 tools/smoke_android.py
+            python3 tools/compare_startup.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

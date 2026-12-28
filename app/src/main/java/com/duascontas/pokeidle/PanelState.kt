@@ -34,6 +34,7 @@ object Wire {
     const val GEO=6
     const val RELOAD=7
     const val RELOAD_ALL=8
+    const val READY=9
     const val START="com.duascontas.pokeidle.START_PANEL"
     const val STOP="com.duascontas.pokeidle.STOP_PANEL"
     const val REFRESH="com.duascontas.pokeidle.REFRESH_PANEL"

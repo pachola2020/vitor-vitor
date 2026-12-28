@@ -44,6 +44,8 @@ open class OverlayService : Service() {
     private var opacity=100
     private var closed=false
     private var created=false
+    private var startupReady=false
+    private var readySent=false
     private var retry:Runnable?=null
     private var lastUrl=""
     private var mainError=false
@@ -63,7 +65,7 @@ open class OverlayService : Service() {
     }
     private val incoming=Messenger(Handler(Looper.getMainLooper()){m->
         if(!closed)when(m.what){
-            Wire.STATE->{panel=m.replyTo;applyState(m.data)}
+            Wire.STATE->{panel=m.replyTo;applyState(m.data);reportReady()}
             Wire.RELOAD->reloadCurrent()
         }
         true
@@ -78,13 +80,20 @@ open class OverlayService : Service() {
         if(initializedSuffix==null){WebView.setDataDirectorySuffix(dataSuffix);initializedSuffix=dataSuffix}
         check(initializedSuffix==dataSuffix)
         wm=getSystemService(WINDOW_SERVICE) as WindowManager
+        android.util.Log.i("PanelStartup","create id=$accountId t=${SystemClock.elapsedRealtime()}")
         createWindow()
+        android.util.Log.i("PanelStartup","window id=$accountId t=${SystemClock.elapsedRealtime()}")
         registerNetwork()
         handler.postDelayed(flusher,15000)
     }
     override fun onBind(intent:Intent?):IBinder?=if(created)incoming.binder else null
     private fun emit(what:Int,arg:Int=accountId,payload:Bundle?=null){
         try{panel?.send(Message.obtain(null,what).apply{arg1=arg;if(payload!=null)this.data=payload})}catch(_:RemoteException){}
+    }
+    private fun reportReady(){
+        if(!startupReady || readySent)return
+        val m=panel?:return
+        try{m.send(Message.obtain(null,Wire.READY).apply{arg1=accountId});readySent=true}catch(_:RemoteException){}
     }
     @SuppressLint("SetJavaScriptEnabled")
     private fun makeWebView(url:String):WebView {
@@ -105,7 +114,14 @@ open class OverlayService : Service() {
             }
             override fun onPageFinished(view:WebView,url:String?){
                 if(view!==web)return
-                if(!mainError && !offline)cancelRetry()
+                if(!mainError && !offline){
+                    cancelRetry()
+                    if(!startupReady){
+                        startupReady=true
+                        android.util.Log.i("PanelStartup","page id=$accountId t=${SystemClock.elapsedRealtime()}")
+                        reportReady()
+                    }
+                }
                 try{CookieManager.getInstance().flush()}catch(_:Exception){}
             }
             override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){

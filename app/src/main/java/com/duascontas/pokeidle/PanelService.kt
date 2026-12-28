@@ -25,6 +25,9 @@ class PanelService : Service() {
     private var closed=false
     private val connections=mutableMapOf<Int,ServiceConnection>()
     private val workers=mutableMapOf<Int,Messenger>()
+    private val startup=StartupQueue()
+    private var startupTimeout:Runnable?=null
+    private val sent=mutableMapOf<Int,PanelState>()
     private var bubble:TextView?=null
     private var bubbleParams:WindowManager.LayoutParams?=null
         private var bubbleX=0
@@ -32,7 +35,7 @@ class PanelService : Service() {
     private val inbound=Messenger(Handler(Looper.getMainLooper()){ msg ->
         if(closed) return@Handler true
         when(msg.what){
-            Wire.SELECT -> { if(msg.arg1 in 1..4 || msg.arg1==9){state=state.select(msg.arg1);ensureWorker(state.selected);publish()} }
+            Wire.SELECT -> { if(msg.arg1 in 1..4 || msg.arg1==9){state=state.select(msg.arg1);requestWorkers();publish()} }
             Wire.MINIMIZE -> {state=state.collapse();publish()}
             Wire.OPACITY -> {state=state.cycleOpacity();publish()}
             Wire.GEO -> {if(state.visible(msg.arg1)){
@@ -40,6 +43,7 @@ class PanelService : Service() {
                 state=state.copy(geometry=clamp(Geometry(b.getInt("x"),b.getInt("y"),b.getInt("w"),b.getInt("h"))))
                 publish()
             }}
+            Wire.READY -> advanceStartup(msg.arg1,"ready")
             Wire.RELOAD_ALL -> reloadAll()
             Wire.CLOSE -> stopSelf()
         }
@@ -74,34 +78,56 @@ class PanelService : Service() {
             Wire.RESTORE -> state=state.restore()
         }
         // Selected first; then start every other account, never sharing a profile.
-        ensureWorker(state.selected)
-        if(BuildConfig.COMPACT_BACKGROUND){
-            var delay=400L
-            for(i in 1..4)if(i!=state.selected){val target=i;handler.postDelayed({ensureWorker(target)},delay);delay+=400L}
-        }else for(i in 1..4)ensureWorker(i)
+        requestWorkers()
         if(intent?.action==Wire.REFRESH)reloadAll()
         publish()
         return START_STICKY
+    }
+    private fun requestWorkers(){
+        if(closed)return
+        if(!BuildConfig.STAGED_STARTUP){
+            ensureWorker(state.selected)
+            var delay=400L
+            for(i in 1..4)if(i!=state.selected){val target=i;handler.postDelayed({ensureWorker(target)},delay);delay+=400L}
+            return
+        }
+        val id=startup.take(state.selected)?:return
+        android.util.Log.i("PanelStartup","begin id=$id t=${SystemClock.elapsedRealtime()}")
+        val timeout=Runnable{advanceStartup(id,"timeout")}
+        startupTimeout=timeout
+        handler.postDelayed(timeout,10000L)
+        ensureWorker(id)
+    }
+    private fun advanceStartup(id:Int,reason:String){
+        if(!BuildConfig.STAGED_STARTUP || !startup.finish(id))return
+        startupTimeout?.let{handler.removeCallbacks(it)};startupTimeout=null
+        android.util.Log.i("PanelStartup","release id=$id reason=$reason t=${SystemClock.elapsedRealtime()}")
+        // Small breathing room after the page loads, without pausing its session.
+        handler.postDelayed({requestWorkers()},150L)
     }
     private fun service(id:Int):Class<out OverlayService> = when(id){
         1->Conta1Service::class.java;2->Conta2Service::class.java;3->Conta3Service::class.java;4->Conta4Service::class.java;else->HuntService::class.java
     }
     private fun ensureWorker(id:Int){
         if(closed || id !in 1..4 && id!=9 || connections.containsKey(id))return
+        android.util.Log.i("PanelStartup","bind id=$id t=${SystemClock.elapsedRealtime()}")
         val c=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,binder:IBinder){
                 if(closed)return
                 workers[id]=Messenger(binder)
+                sent.remove(id)
                 publish()
             }
             override fun onServiceDisconnected(name:ComponentName){
                 workers.remove(id)
+                sent.remove(id)
                 // OS automatically reconnects the bound service; other sessions remain alive.
                 if(!closed)publish()
             }
             override fun onNullBinding(name:ComponentName){onBindingDied(name)}
             override fun onBindingDied(name:ComponentName){
                 workers.remove(id)
+                sent.remove(id)
                 connections.remove(id)
                 try{unbindService(this)}catch(_:Exception){}
                 if(!closed){handler.postDelayed({ensureWorker(id);publish()},5000)}
@@ -118,6 +144,7 @@ class PanelService : Service() {
         }
     }
     private fun sendState(id:Int,m:Messenger){
+        if(BuildConfig.STAGED_STARTUP && sent[id]==state)return
         val g=state.geometry
         val b=Bundle().apply{
             putBoolean("visible",state.visible(id));putInt("selected",state.selected)
@@ -125,6 +152,7 @@ class PanelService : Service() {
         }
         try{
             m.send(Message.obtain(null,Wire.STATE).apply{data=b;replyTo=inbound})
+            sent[id]=state
         }catch(_:RemoteException){}
     }
     private fun publish(){
@@ -177,7 +205,7 @@ class PanelService : Service() {
             }
             true
         }
-        t.setOnClickListener{state=state.restore();ensureWorker(state.selected);publish()}
+        t.setOnClickListener{state=state.restore();requestWorkers();publish()}
         try{wm.addView(t,p);bubble=t;bubbleParams=p}catch(_:Exception){stopSelf()}
     }
     private fun removeBubble(){bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;bubbleParams=null}
