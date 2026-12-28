@@ -40,7 +40,9 @@ open class OverlayService : Service() {
     private var keyBtn:TextView?=null
     private var alphaBtn:TextView?=null
     private var isVisible=false
-    private var economy=true
+    private var economy=false
+    private var rendererUnresponsive=false
+    private fun diag(event:String)=SessionDiagnostics.add(this,accountId,event)
     private var ecoPaused=false
     private var typing=false
     private var opacity=100
@@ -76,6 +78,7 @@ open class OverlayService : Service() {
 
     override fun onCreate(){
         super.onCreate()
+        diag("worker created")
         if(!Settings.canDrawOverlays(this))return
         // Never fall back to a shared cookie store if isolation fails.
         check(Build.VERSION.SDK_INT>=28){"Android 9 ou superior necessário"}
@@ -108,16 +111,25 @@ open class OverlayService : Service() {
         w.settings.allowContentAccess=false
         val cs=CookieManager.getInstance();cs.setAcceptCookie(true);cs.setAcceptThirdPartyCookies(w,true)
         w.webChromeClient=WebChromeClient()
+        if(Build.VERSION.SDK_INT>=29)w.webViewRenderProcessClient=object:WebViewRenderProcessClient(){
+            override fun onRenderProcessUnresponsive(view:WebView,renderer:WebViewRenderProcess?){
+                if(view===web&&!rendererUnresponsive){rendererUnresponsive=true;diag("renderer unresponsive")}
+            }
+            override fun onRenderProcessResponsive(view:WebView,renderer:WebViewRenderProcess?){
+                if(view===web&&rendererUnresponsive){rendererUnresponsive=false;diag("renderer responsive")}
+            }
+        }
         w.webViewClient=object:WebViewClient(){
             override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){
                 if(view!==web)return
+                diag("page started")
                 if(url!=null && (url.startsWith("https://") || BuildConfig.LOCAL_FIXTURE && url.startsWith("http://10.0.2.2:8765/")))lastUrl=url
                 mainError=false
             }
             override fun onPageFinished(view:WebView,url:String?){
                 if(view!==web)return
                 if(!mainError && !offline){
-                    cancelRetry()
+                    diag("page finished");cancelRetry()
                     if(!startupReady){
                         startupReady=true
                         android.util.Log.i("PanelStartup","page id=$accountId t=${SystemClock.elapsedRealtime()}")
@@ -127,11 +139,15 @@ open class OverlayService : Service() {
                 try{CookieManager.getInstance().flush()}catch(_:Exception){}
             }
             override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
-                if(view===web && request.isForMainFrame){mainError=true;scheduleRetry()}
+                if(view===web && request.isForMainFrame){diag("main frame error code=${error.errorCode}");mainError=true;scheduleRetry()}
             }
             override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean{
                 if(view===web){
-                    handler.post{if(!closed && web===view)replaceWebView()}
+                    diag("renderer gone crashed=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}")
+                    // Dead WebView is unusable; remove immediately, before another IPC can touch it.
+                    web=null;ecoPaused=false;rendererUnresponsive=false
+                    try{page?.removeView(view);view.destroy()}catch(_:Exception){}
+                    handler.post{if(!closed && web==null)replaceWebView()}
                 }else{
                     try{(view.parent as? ViewGroup)?.removeView(view);view.destroy()}catch(_:Exception){}
                 }
@@ -143,6 +159,7 @@ open class OverlayService : Service() {
         return w
     }
     private fun reloadCurrent(){
+        diag("reload requested")
         if(closed)return
         cancelRetry()
         val w=web?:return
@@ -262,7 +279,7 @@ open class OverlayService : Service() {
         val next=b.getBoolean("visible");opacity=b.getInt("opacity",100)
         if(!next && typing)setTyping(false)
         isVisible=next
-        economy=b.getBoolean("economy",true)
+        economy=b.getBoolean("economy",false)
         applyEconomy()
         val compact=BuildConfig.COMPACT_BACKGROUND && !next
         p.width=if(compact)dp(56) else b.getInt("w",p.width)
@@ -283,7 +300,14 @@ open class OverlayService : Service() {
         }
         alphaBtn?.text=when(opacity){50->"50";25->"25";else->"◐"}
         // Only native chrome is hidden. Keep the WebView attached and nonzero; never pause timers or reload on tab changes.
-        try{wm.updateViewLayout(f,p)}catch(_:Exception){}
+        try{
+            wm.updateViewLayout(f,p)
+            if(next){
+                val token=b.getInt("visibleToken")
+                panel?.send(Message.obtain(null,Wire.VISIBLE_ACK).apply{arg1=accountId;arg2=token})
+                diag("visible applied")
+            }
+        }catch(_:Exception){diag("window update failed")}
     }
     // Android's documented WebView lifecycle hint: animations can pause; JS timers
     // and network aren't explicitly paused. Never use pauseTimers or destroy a session.
@@ -293,7 +317,7 @@ open class OverlayService : Service() {
         if(next==ecoPaused)return
         if(next)w.onPause() else w.onResume()
         ecoPaused=next
-        android.util.Log.i("PanelEco","id=$accountId paused=$next")
+        android.util.Log.i("PanelEco","id=$accountId paused=$next");diag("economy paused=$next")
     }
     private fun setTyping(on:Boolean){
         val p=params?:return;val f=frame?:return
@@ -338,7 +362,7 @@ open class OverlayService : Service() {
         }
     }
     override fun onDestroy(){
-        closed=true;handler.removeCallbacksAndMessages(null)
+        diag("worker destroyed");closed=true;handler.removeCallbacksAndMessages(null)
         callback?.let{try{(getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)}catch(_:Exception){}}
         if(initializedSuffix!=null)try{CookieManager.getInstance().flush()}catch(_:Exception){}
         if(created)try{frame?.let{wm.removeView(it)}}catch(_:Exception){}

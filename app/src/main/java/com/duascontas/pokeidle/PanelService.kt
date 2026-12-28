@@ -23,9 +23,20 @@ class PanelService : Service() {
     private lateinit var prefs:android.content.SharedPreferences
     private var wake:PowerManager.WakeLock?=null
     private var closed=false
+    private var visibleToken=0
+    private var requestedId=0
+    private var confirmedId=0
+    private fun diag(event:String)=SessionDiagnostics.add(this,0,event)
+    private fun restorePanel(){
+        diag("restore id=${state.selected}")
+        state=state.restore()
+        confirmedId=0
+        sent.remove(state.selected)
+        requestWorkers();publish()
+    }
     private val ecoListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_, key->
         if(key=="economy" && !closed){
-            state=state.copy(economy=prefs.getBoolean("economy",true))
+            state=state.copy(economy=prefs.getBoolean("economy",false))
             publish()
         }
     }
@@ -41,8 +52,8 @@ class PanelService : Service() {
     private val inbound=Messenger(Handler(Looper.getMainLooper()){ msg ->
         if(closed) return@Handler true
         when(msg.what){
-            Wire.SELECT -> { if(msg.arg1 in 1..4 || msg.arg1==9){state=state.select(msg.arg1);requestWorkers();publish()} }
-            Wire.MINIMIZE -> {state=state.collapse();publish()}
+            Wire.SELECT -> { if(msg.arg1 in 1..4 || msg.arg1==9){if(state.selected!=msg.arg1)confirmedId=0;state=state.select(msg.arg1);requestWorkers();publish()} }
+            Wire.MINIMIZE -> {diag("minimize");confirmedId=0;state=state.collapse();publish()}
             Wire.OPACITY -> {state=state.cycleOpacity();publish()}
             Wire.GEO -> {if(state.visible(msg.arg1)){
                 val b=msg.data
@@ -50,6 +61,9 @@ class PanelService : Service() {
                 publish()
             }}
             Wire.READY -> advanceStartup(msg.arg1,"ready")
+            Wire.VISIBLE_ACK -> if(state.visible(msg.arg1)&&requestedId==msg.arg1&&visibleToken==msg.arg2){
+                confirmedId=msg.arg1;diag("visible confirmed id=${msg.arg1}");removeBubble()
+            }
             Wire.RELOAD_ALL -> reloadAll()
             Wire.CLOSE -> stopSelf()
         }
@@ -63,13 +77,14 @@ class PanelService : Service() {
     override fun onCreate(){
         super.onCreate()
         wm=getSystemService(WINDOW_SERVICE) as WindowManager
-        prefs=getSharedPreferences("painel_abas",MODE_PRIVATE)
+        prefs=SessionDiagnostics.prefs(this)
+        diag("controller created")
         val dm=resources.displayMetrics
         val h=(dm.heightPixels*.66f).toInt()
         state=PanelState(selected=prefs.getInt("selected",1).let{if(it in 1..4 || it==9)it else 1},
             minimized=prefs.getBoolean("minimized",false),
             opacity=prefs.getInt("opacity",100).let{if(it in listOf(100,50,25))it else 100},
-            geometry=clamp(Geometry(prefs.getInt("x",0),prefs.getInt("y",dp(40)),prefs.getInt("w",dm.widthPixels),prefs.getInt("h",h))),economy=prefs.getBoolean("economy",true))
+            geometry=clamp(Geometry(prefs.getInt("x",0),prefs.getInt("y",dp(40)),prefs.getInt("w",dm.widthPixels),prefs.getInt("h",h))),economy=prefs.getBoolean("economy",false))
         prefs.registerOnSharedPreferenceChangeListener(ecoListener)
         bubbleX=prefs.getInt("bx",0);bubbleY=prefs.getInt("by",dp(80))
         foreground()
@@ -81,8 +96,8 @@ class PanelService : Service() {
         if(closed || !Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY}
         when(intent?.action){
             Wire.STOP -> {stopSelf();return START_NOT_STICKY}
-            Wire.START -> state=state.select(intent.getIntExtra(Wire.TAB,state.selected))
-            Wire.RESTORE -> state=state.restore()
+            Wire.START -> {confirmedId=0;state=state.select(intent.getIntExtra(Wire.TAB,state.selected));sent.remove(state.selected)}
+            Wire.RESTORE -> {restorePanel();return START_STICKY}
         }
         // Selected first; then start every other account, never sharing a profile.
         requestWorkers()
@@ -121,11 +136,14 @@ class PanelService : Service() {
         val c=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,binder:IBinder){
                 if(closed)return
+                diag("worker connected id=$id")
                 workers[id]=Messenger(binder)
                 sent.remove(id)
                 publish()
             }
             override fun onServiceDisconnected(name:ComponentName){
+                diag("worker disconnected id=$id")
+                if(confirmedId==id)confirmedId=0
                 workers.remove(id)
                 sent.remove(id)
                 // OS automatically reconnects the bound service; other sessions remain alive.
@@ -133,6 +151,8 @@ class PanelService : Service() {
             }
             override fun onNullBinding(name:ComponentName){onBindingDied(name)}
             override fun onBindingDied(name:ComponentName){
+                diag("worker disconnected id=$id")
+                if(confirmedId==id)confirmedId=0
                 workers.remove(id)
                 sent.remove(id)
                 connections.remove(id)
@@ -153,14 +173,19 @@ class PanelService : Service() {
     private fun sendState(id:Int,m:Messenger){
         if(BuildConfig.STAGED_STARTUP && sent[id]==state)return
         val g=state.geometry
+        val token=if(state.visible(id)){
+            requestedId=id
+            ++visibleToken
+        }else 0
         val b=Bundle().apply{
+            putInt("visibleToken",token)
             putBoolean("economy",state.economy);putBoolean("visible",state.visible(id));putInt("selected",state.selected)
             putInt("opacity",state.opacity);putInt("x",g.x);putInt("y",g.y);putInt("w",g.w);putInt("h",g.h)
         }
         try{
             m.send(Message.obtain(null,Wire.STATE).apply{data=b;replyTo=inbound})
             sent[id]=state
-        }catch(_:RemoteException){}
+        }catch(_:RemoteException){diag("ipc failed id=$id");sent.remove(id);if(confirmedId==id)confirmedId=0}
     }
     private fun publish(){
         if(closed)return
@@ -170,7 +195,7 @@ class PanelService : Service() {
         if(!state.minimized)workers[state.selected]?.let{sendState(state.selected,it)}
         save()
         // Bubble exists only in the controller. Never duplicate per account.
-        if(state.minimized || !workers.containsKey(state.selected))showBubble() else removeBubble()
+        if(state.minimized || confirmedId!=state.selected)showBubble() else removeBubble()
     }
     private fun reloadAll(){
         workers.values.forEach{try{it.send(Message.obtain(null,Wire.RELOAD))}catch(_:RemoteException){}}
@@ -212,7 +237,7 @@ class PanelService : Service() {
             }
             true
         }
-        t.setOnClickListener{state=state.restore();requestWorkers();publish()}
+        t.setOnClickListener{restorePanel()}
         try{wm.addView(t,p);bubble=t;bubbleParams=p}catch(_:Exception){stopSelf()}
     }
     private fun removeBubble(){bubble?.let{try{wm.removeView(it)}catch(_:Exception){}};bubble=null;bubbleParams=null}
@@ -231,7 +256,7 @@ class PanelService : Service() {
     }
     override fun onConfigurationChanged(newConfig:Configuration){super.onConfigurationChanged(newConfig);state=state.copy(geometry=clamp(state.geometry));publish()}
     override fun onDestroy(){
-        closed=true;prefs.unregisterOnSharedPreferenceChangeListener(ecoListener);handler.removeCallbacksAndMessages(null);removeBubble()
+        diag("controller destroyed");closed=true;prefs.unregisterOnSharedPreferenceChangeListener(ecoListener);handler.removeCallbacksAndMessages(null);removeBubble()
         for(c in connections.values.toList())try{unbindService(c)}catch(_:Exception){}
         connections.clear();workers.clear()
         try{wake?.let{if(it.isHeld)it.release()}}catch(_:Exception){}

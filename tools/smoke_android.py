@@ -232,11 +232,12 @@ def run():
         assert all(x>0 for x in cpu),cpu
         print('ECO',label,json.dumps(out),flush=True)
         return out
-    tests={'on1':sample_eco('on1')}
-    change_eco(False)
-    tests['off']=sample_eco('off')
+    # Default is OFF. Opt-in remains available; long minimized run verifies same live sessions.
+    tests={'off':sample_eco('off')}
     change_eco(True)
-    tests['on2']=sample_eco('on2')
+    tests['on1']=sample_eco('on1')
+    change_eco(False)
+    tests['off2']=sample_eco('off2')
     (OUT/'economy.json').write_text(json.dumps(tests,indent=2))
     w=expect(['Painel'])
     print('PASS same four sessions, WS traffic and timers with both modes',flush=True)
@@ -247,6 +248,30 @@ def run():
     wait_for(lambda:metric_snapshot()['4']['frames']>before+10,'foreground rendering resumes',15)
     assert pids()==original
     print('PASS rendering resumes without session replacement',flush=True)
+    # Rapid repeated restore cycle, followed by simulated isolated worker death.
+    for _ in range(3):
+        nav=dict(NAV)
+        toolbar(w,'Conta 4',1.5);w=expect(['Painel'])
+        l,t,r,bb=at(w,'Painel');tap((l+r)/2,(t+bb)/2)
+        w=expect(['Conta 4']);assert pids()==original and dict(NAV)==nav
+    print('PASS repeated bubble restore without reload',flush=True)
+    # Android test only: terminate one worker under our own debuggable lab uid.
+    nav=dict(NAV);before=snapshot();victim=original[2]
+    shell('run-as',PKG,'kill','-9',victim)
+    def recovered():
+        now=pids()
+        return now if len(now)==4 and now[2]!=victim and NAV.get('2',0)>nav.get('2',0) else None
+    recovered_pids=wait_for(recovered,'isolated worker 2 recovery',60)
+    assert all(recovered_pids[i]==original[i] for i in (1,3,4)),(original,recovered_pids)
+    assert all(NAV.get(str(i),0)==nav.get(str(i),0) for i in (1,3,4)),(nav,NAV)
+    wait_for(lambda:all_advanced(before),'all sessions active after one process death',30)
+    print('PASS one worker death recovered without restarting other three',flush=True)
+    # Capture bounded event-only records, including controller ACK.
+    for slot in (0,1,2,3,4):
+        raw=shell('run-as',PKG,'cat',f'files/session-diag-{slot}.txt')
+        (OUT/f'diag-{slot}.txt').write_text(raw)
+    assert 'visible confirmed' in (OUT/'diag-0.txt').read_text()
+    assert (OUT/'diag-2.txt').read_text().count('worker created')>=2
     toolbar(w,'Conta 4',.5)
     wait_for(lambda:not any(k.startswith('Conta') or k=='Painel' for k in windows()),'close panel',20)
     (OUT/'result.txt').write_text('PASS: four separate PIDs and cookie/localStorage stores, tab switching, opacity, retry, one bubble, home screen (respecting Android protected screens), four heartbeats continue when minimized, same tab restored, close. Production game login not tested.\n')

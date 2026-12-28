@@ -33,14 +33,20 @@ class MainActivity : Activity() {
         col.addView(button("Recarregar todas as contas"){command(Wire.REFRESH)})
         col.addView(button("Fechar todas as contas"){stopService(Intent(this,PanelService::class.java))})
         col.addView(text("Permissões e bateria",18f))
-        val prefs=getSharedPreferences("painel_abas",MODE_PRIVATE)
+        val prefs=SessionDiagnostics.prefs(this)
         col.addView(Switch(this).apply{
             text="Economia gráfica em segundo plano"
             setTextColor(Color.WHITE)
-            isChecked=prefs.getBoolean("economy",true)
+            isChecked=prefs.getBoolean("economy",false)
             setOnCheckedChangeListener{_,checked->prefs.edit().putBoolean("economy",checked).apply()}
         })
-        col.addView(text("Reduz animações das abas ocultas sem fechar nem recarregar. Se o jogo deixar de progredir em segundo plano, desative esta opção.",13f))
+        col.addView(text("Experimento opcional: reduz animações ocultas. Desligado por segurança. Se a conta parar de progredir ou a bolinha falhar, mantenha desligado.",13f))
+        col.addView(button("Copiar diagnóstico de sessões"){
+            val data=SessionDiagnostics.report(this)
+            val clipboard=getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Diagnóstico PokeIdle",data))
+            Toast.makeText(this,"Diagnóstico copiado (sem logins ou URLs)",Toast.LENGTH_LONG).show()
+        })
         col.addView(button("1. Exibir sobre outros apps"){startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName")))})
         col.addView(button("2. Notificações"){
             if(Build.VERSION.SDK_INT>=33)requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),1)

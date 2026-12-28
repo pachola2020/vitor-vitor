@@ -1,7 +1,7 @@
-name: Benchmark de segundo plano PokeIdle Contas
+name: Validação de estabilidade PokeIdle Contas
 on:
   push:
-    branches: [dot/contas-abas-eco]
+    branches: [dot/contas-abas-estavel]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,13 +28,13 @@ jobs:
         run: |
           gradle -Pcompact=true testDebugUnitTest assembleDebug --no-daemon --stacktrace
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/PokeIdle-Contas-2.4-Economia.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/PokeIdle-Contas-2.5-Estavel.apk
           tool=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$tool" verify --verbose --print-certs entrega/PokeIdle-Contas-2.4-Economia.apk
-          sha256sum entrega/PokeIdle-Contas-2.4-Economia.apk | tee entrega/sha256.txt
+          "$tool" verify --verbose --print-certs entrega/PokeIdle-Contas-2.5-Estavel.apk
+          sha256sum entrega/PokeIdle-Contas-2.5-Estavel.apk | tee entrega/sha256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PokeIdle-Contas-2.4-Economia
+          name: PokeIdle-Contas-2.5-Estavel
           path: entrega/
       - name: Compilar laboratório
         run: |
@@ -56,7 +56,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096 -no-snapshot
           script: |
             PERF_LABEL=eco APK_PATH=/tmp/lab-eco.apk python3 tools/smoke_android.py
-            python3 tools/compare_eco.py
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

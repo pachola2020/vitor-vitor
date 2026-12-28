@@ -16,7 +16,7 @@ data class PanelState(
     val minimized: Boolean = false,
     val opacity: Int = 100,
     val geometry: Geometry,
-    val economy:Boolean = true
+    val economy:Boolean = false
 ) {
     fun select(id: Int): PanelState = if (id in 1..4 || id == 9) copy(selected=id, minimized=false) else this
     fun collapse() = copy(minimized=true)
@@ -36,6 +36,7 @@ object Wire {
     const val RELOAD=7
     const val RELOAD_ALL=8
     const val READY=9
+    const val VISIBLE_ACK=10
     const val START="com.duascontas.pokeidle.START_PANEL"
     const val STOP="com.duascontas.pokeidle.STOP_PANEL"
     const val REFRESH="com.duascontas.pokeidle.REFRESH_PANEL"
