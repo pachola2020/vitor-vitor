@@ -4,6 +4,7 @@ plugins {
 }
 
 val fixture = providers.gradleProperty("fixture").orNull == "true"
+val compact = providers.gradleProperty("compact").orNull != "false"
 
 android {
     buildFeatures { buildConfig = true }
@@ -13,11 +14,12 @@ android {
     defaultConfig {
         applicationId = if (fixture) "com.duascontas.pokeidle.lab" else "com.duascontas.pokeidle"
         buildConfigField("boolean", "LOCAL_FIXTURE", fixture.toString())
+        buildConfigField("boolean", "COMPACT_BACKGROUND", compact.toString())
         manifestPlaceholders["allowCleartext"] = fixture.toString()
         minSdk = 28
         targetSdk = 34
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "2.2"
     }
 
     signingConfigs {

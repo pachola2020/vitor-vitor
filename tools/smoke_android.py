@@ -1,9 +1,11 @@
 """Android 14 emulator + local fixture. Production APK is built separately.
 No real accounts, cookies or game automation. Fixture is compiled as .lab only."""
 import pathlib,re,subprocess,time,xml.etree.ElementTree as ET
-import http.server,threading,json,urllib.parse,socket
+import http.server,threading,json,urllib.parse,socket,os,statistics
 PKG='com.duascontas.pokeidle.lab'
-OUT=pathlib.Path('smoke-results');OUT.mkdir(exist_ok=True)
+LABEL=os.environ.get('PERF_LABEL','default')
+OUT=pathlib.Path('smoke-results')/LABEL;OUT.mkdir(parents=True,exist_ok=True)
+PERF={}
 LOCK=threading.Lock();beats={};NAV={};violations=[];server=None
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -17,10 +19,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 beats[slot]=beats.get(slot,0)+1
             self.send_response(204);self.end_headers();return
         with LOCK:NAV[slot]=NAV.get(slot,0)+1
-        html=f"""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{{background:#14263b;color:#fff;font:18px sans-serif;padding:18px}}input{{font-size:18px;width:90%}}</style><h2>Conta {slot}</h2><p>Laboratório: sessão e armazenamento independentes.</p><input id=txt placeholder='Teste de teclado'><p id=clock></p><script>
+        html=f"""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{{background:#14263b;color:#fff;font:18px sans-serif;padding:18px}}input{{font-size:18px;width:90%}}</style><h2>Conta {slot}</h2><p>Laboratório: sessão e armazenamento independentes.</p><input id=txt placeholder='Teste de teclado'><p id=clock></p><canvas id=scene style="width:100%;height:140px"></canvas><script>
         const id='{slot}'; if(!localStorage.slot)localStorage.slot=id; document.cookie='account='+id+';path=/';
         async function beat(){{document.getElementById('clock').textContent=new Date().toLocaleTimeString();try{{await fetch('/beat?slot='+id+'&stored='+encodeURIComponent(localStorage.slot),{{cache:'no-store'}})}}catch(e){{}}}}
         beat();setInterval(beat,1000);
+        // Neutral graphics workload, not a game client: one canvas at the viewport resolution.
+        const cv=document.getElementById('scene'),ctx=cv.getContext('2d');let last=0;
+        function paint(t){{if(t-last>33){{last=t;let r=cv.getBoundingClientRect(),w=Math.max(1,Math.round(r.width*devicePixelRatio)),h=Math.max(1,Math.round(r.height*devicePixelRatio));if(cv.width!==w||cv.height!==h){{cv.width=w;cv.height=h}}ctx.fillStyle='#203b55';ctx.fillRect(0,0,w,h);for(let i=0;i<30;i++){{ctx.fillStyle=i%2?'#60a5fa':'#fbbf24';ctx.fillRect((i*53+t*.06)%w,(i*17)%h,12,12)}}}}requestAnimationFrame(paint)}}requestAnimationFrame(paint);
         </script>""".encode()
         self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(html)));self.end_headers();self.wfile.write(html)
 class Server(http.server.ThreadingHTTPServer):
@@ -87,9 +92,41 @@ def tab(w,key,i):
     l,t,r,b=at(w,key);tap(l+(r-l)*(i-.5)/4,t+20*DENSITY)
 def toolbar(w,key,from_right):
     l,t,r,b=at(w,key);tap(r-(from_right*34+3)*DENSITY,t+61*DENSITY)
+def measure(label):
+    values=[]
+    for _ in range(3):
+        w=windows()
+        areas={k:(v[1][2]-v[1][0])*(v[1][3]-v[1][1]) for k,v in w.items() if k.startswith('Conta') and v[1]}
+        m=shell('dumpsys','meminfo');(OUT/f'mem-{label}-{len(values)}.txt').write_text(m)
+        block=m.split('Total PSS by process:',1)[-1].split('Total PSS by OOM adjustment:',1)[0]
+        app=0;web=0;seen=[]
+        for line in block.splitlines():
+            q=re.search(r'([\d,]+)K:\s+([^\(]+?)\s+\(pid\s+(\d+)',line)
+            if not q:continue
+            kb=int(q.group(1).replace(',',''));name=q.group(2).strip()
+            if name==PKG or name.startswith(PKG+':'):app+=kb;seen.append(name)
+            elif 'webview:sandboxed_process' in name.lower():web+=kb
+        if not app:
+            # Android variants may format the all-process summary differently.
+            for pid in pids().values():
+                d=shell('dumpsys','meminfo',pid);q=re.search(r'TOTAL PSS:\s*([\d,]+)',d)
+                if q:app+=int(q.group(1).replace(',',''))
+        cpu=shell('dumpsys','cpuinfo');(OUT/f'cpu-{label}-{len(values)}.txt').write_text(cpu)
+        pcpu=0.0;wcpu=0.0
+        for line in cpu.splitlines():
+            q=re.match(r'\s*([0-9.]+)%\s+\d+/([^: ]+(?::[^: ]+)?):',line)
+            if not q:continue
+            name=q.group(2)
+            if name==PKG or name.startswith(PKG+':'):pcpu+=float(q.group(1))
+            elif 'webview:sandboxed_process' in name.lower():wcpu+=float(q.group(1))
+        values.append({'pixels':sum(areas.values()),'areas':areas,'app_pss_kb':app,'webview_renderer_pss_kb':web,'app_cpu_percent':pcpu,'renderer_cpu_percent':wcpu})
+        time.sleep(2)
+    PERF[label]={'samples':values,'median_pixels':statistics.median(x['pixels'] for x in values),'median_app_pss_kb':statistics.median(x['app_pss_kb'] for x in values),'median_renderer_pss_kb':statistics.median(x['webview_renderer_pss_kb'] for x in values),'median_app_cpu_percent':statistics.median(x['app_cpu_percent'] for x in values),'median_renderer_cpu_percent':statistics.median(x['renderer_cpu_percent'] for x in values)}
+    print('BENCH',LABEL,label,json.dumps(PERF[label]),flush=True)
+    (OUT/'performance.json').write_text(json.dumps(PERF,indent=2))
 def run():
     shell('wm','size','720x1600');shell('wm','density','280')
-    adb('install','-r','app/build/outputs/apk/debug/app-debug.apk')
+    adb('install','-r',os.environ.get('APK_PATH','app/build/outputs/apk/debug/app-debug.apk'))
     shell('appops','set',PKG,'SYSTEM_ALERT_WINDOW','allow')
     shell('pm','grant',PKG,'android.permission.POST_NOTIFICATIONS')
     shell('am','start','-n',PKG+'/com.duascontas.pokeidle.MainActivity')
@@ -97,6 +134,7 @@ def run():
     original=wait_for(lambda:(pids() if len(pids())==4 else None),'4 account processes')
     w=expect(['Conta 1']);wait_for(lambda:all_advanced({}),'4 WebViews sending isolated heartbeats',60);screenshot('01-conta1')
     print('PASS 4 isolated WebViews heartbeats',snapshot(),flush=True)
+    time.sleep(8);measure('expanded')
     for i in (2,3,4,1,4):
         key=next(iter(visible(w)));tab(w,key,i);w=expect([f'Conta {i}'])
         assert pids()==original,'process restarted on switching'
@@ -123,6 +161,7 @@ def run():
     b=snapshot();time.sleep(12);assert all_advanced(b),(b,snapshot())
     assert not violations,violations
     print('PASS minimized four heartbeats and isolation',b,snapshot(),flush=True)
+    measure('minimized')
     l,t,r,bb=at(w,'Painel');tap((l+r)/2,(t+bb)/2)
     w=expect(['Conta 4']);assert pids()==original
     screenshot('05-restaurado');print('PASS minimized and four alive',snapshot(),flush=True)
@@ -138,3 +177,5 @@ finally:
     try:(OUT/'logcat.txt').write_text(shell('logcat','-d','-t','1000'))
     except Exception:pass
     stop_server()
+    try:adb('uninstall',PKG)
+    except Exception:pass

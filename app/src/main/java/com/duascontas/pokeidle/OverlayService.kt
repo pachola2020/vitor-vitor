@@ -36,6 +36,7 @@ open class OverlayService : Service() {
     private var web:WebView?=null
     private var params:WindowManager.LayoutParams?=null
     private val tabs=mutableMapOf<Int,TextView>()
+    private val chromeViews=mutableListOf<View>()
     private var keyBtn:TextView?=null
     private var alphaBtn:TextView?=null
     private var isVisible=false
@@ -185,7 +186,7 @@ open class OverlayService : Service() {
     }
     private fun createWindow(){
         val dm=resources.displayMetrics
-        val p=WindowManager.LayoutParams(dm.widthPixels,(dm.heightPixels*.66f).toInt(),
+        val p=WindowManager.LayoutParams(if(BuildConfig.COMPACT_BACKGROUND)dp(56) else dm.widthPixels,if(BuildConfig.COMPACT_BACKGROUND)dp(56) else (dm.heightPixels*.66f).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -231,6 +232,8 @@ open class OverlayService : Service() {
             setPadding(dp(18),0,dp(10),0);contentDescription="Arraste para redimensionar"
         }
         footer.addView(grip,LinearLayout.LayoutParams(-2,dp(27)));f.addView(footer)
+        chromeViews.addAll(listOf(tabbar,toolbar,footer))
+        if(BuildConfig.COMPACT_BACKGROUND)chromeViews.forEach{it.visibility=View.GONE}
         frame=f
         attachDrag(drag,false);attachDrag(grip,true)
         try{wm.addView(f,p);created=true}catch(_:Exception){created=false}
@@ -240,7 +243,11 @@ open class OverlayService : Service() {
         val next=b.getBoolean("visible");opacity=b.getInt("opacity",100)
         if(!next && typing)setTyping(false)
         isVisible=next
-        p.width=b.getInt("w",p.width);p.height=b.getInt("h",p.height);p.x=b.getInt("x",p.x);p.y=b.getInt("y",p.y)
+        val compact=BuildConfig.COMPACT_BACKGROUND && !next
+        p.width=if(compact)dp(56) else b.getInt("w",p.width)
+        p.height=if(compact)dp(56) else b.getInt("h",p.height)
+        p.x=b.getInt("x",p.x);p.y=b.getInt("y",p.y)
+        if(BuildConfig.COMPACT_BACKGROUND)chromeViews.forEach{it.visibility=if(compact)View.GONE else View.VISIBLE}
         p.alpha=if(next)opacity/100f else 0f
         if(next){
             p.flags=p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -254,7 +261,7 @@ open class OverlayService : Service() {
             v.isSelected=id==b.getInt("selected")
         }
         alphaBtn?.text=when(opacity){50->"50";25->"25";else->"◐"}
-        // Do not set GONE/INVISIBLE, pause timers, reload, resize to zero or destroy the WebView.
+        // Only native chrome is hidden. Keep the WebView attached and nonzero; never pause timers or reload on tab changes.
         try{wm.updateViewLayout(f,p)}catch(_:Exception){}
     }
     private fun setTyping(on:Boolean){

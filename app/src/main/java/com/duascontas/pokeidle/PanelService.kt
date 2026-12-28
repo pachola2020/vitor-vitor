@@ -75,7 +75,10 @@ class PanelService : Service() {
         }
         // Selected first; then start every other account, never sharing a profile.
         ensureWorker(state.selected)
-        for(i in 1..4)ensureWorker(i)
+        if(BuildConfig.COMPACT_BACKGROUND){
+            var delay=400L
+            for(i in 1..4)if(i!=state.selected){val target=i;handler.postDelayed({ensureWorker(target)},delay);delay+=400L}
+        }else for(i in 1..4)ensureWorker(i)
         if(intent?.action==Wire.REFRESH)reloadAll()
         publish()
         return START_STICKY
